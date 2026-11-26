@@ -1,0 +1,59 @@
+name: driver-center
+title: Driver Center
+base: core24
+version: '1.1.0'
+summary: See the drivers your computer uses and fix the ones that don't work
+description: |
+  A friendly driver and firmware manager for Ubuntu, made to feel familiar
+  if you are coming from Windows.
+
+  * See the drivers your computer is using, grouped by type
+  * Get a warning when a device has no driver
+  * Find and install other drivers, such as NVIDIA graphics, when needed
+  * Update BIOS, SSD and dock firmware
+  * Undo driver changes from the History tab
+
+  Driver Center uses the Python, GTK 4 and libadwaita that come with the
+  Ubuntu desktop. If it doesn't start, run:
+  sudo apt install python3-gi gir1.2-gtk-4.0 gir1.2-adw-1
+license: GPL-3.0-or-later
+# No top-level icon: key. snapcraft copies that file with its on-disk permissions, and an
+# owner-only copy makes packing fail. The app's icon ships inside the snap (see the desktop
+# file below), and the store listing icon is set from the Store Listing page.
+website: https://meanderpaul.github.io/Zanzsoftwares/
+contact: zanzsoftwares@gmail.com
+source-code: https://github.com/meanderpaul/driver-center
+issues: https://github.com/meanderpaul/driver-center/issues
+grade: stable
+# Classic confinement: Driver Center installs drivers through the computer's own
+# apt, ubuntu-drivers, mokutil and fwupd, which a strict snap can't reach.
+# The Snap Store has to approve classic confinement before the first release.
+confinement: classic
+
+apps:
+  driver-center:
+    command: bin/driver-center-snap
+    desktop: usr/share/applications/io.github.meanderpaul.DriverCenter.desktop
+    common-id: io.github.meanderpaul.DriverCenter
+
+parts:
+  driver-center:
+    plugin: nil
+    source: .
+    override-build: |
+      install -d $CRAFT_PART_INSTALL/bin $CRAFT_PART_INSTALL/usr/lib/driver-center \
+        $CRAFT_PART_INSTALL/usr/libexec/driver-center \
+        $CRAFT_PART_INSTALL/usr/share/applications $CRAFT_PART_INSTALL/usr/share/metainfo \
+        $CRAFT_PART_INSTALL/usr/share/icons/hicolor/scalable/apps
+      cp -r src/driver_center $CRAFT_PART_INSTALL/usr/lib/driver-center/
+      find $CRAFT_PART_INSTALL/usr/lib/driver-center -name __pycache__ -prune -exec rm -rf {} +
+      install -m 755 helper/driver-center-helper $CRAFT_PART_INSTALL/usr/libexec/driver-center/
+      install -m 755 packaging/driver-center-snap $CRAFT_PART_INSTALL/bin/
+      sed 's|^Icon=.*|Icon=${SNAP}/usr/share/icons/hicolor/scalable/apps/io.github.meanderpaul.DriverCenter.svg|' \
+        data/io.github.meanderpaul.DriverCenter.desktop > \
+        $CRAFT_PART_INSTALL/usr/share/applications/io.github.meanderpaul.DriverCenter.desktop
+      install -m 644 data/io.github.meanderpaul.DriverCenter.metainfo.xml $CRAFT_PART_INSTALL/usr/share/metainfo/
+      install -m 644 data/io.github.meanderpaul.DriverCenter.svg \
+        $CRAFT_PART_INSTALL/usr/share/icons/hicolor/scalable/apps/
+      # Snaps need every file world-readable, whatever the permissions of the source copy.
+      chmod -R a+rX $CRAFT_PART_INSTALL

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Name=Driver Center
+GenericName=Drivers and Firmware
+Comment=See your hardware, install drivers and update firmware
+Exec=driver-center
+Icon=io.github.meanderpaul.DriverCenter
+Terminal=false
+Type=Application
+Categories=GTK;GNOME;System;Settings;HardwareSettings;
+Keywords=driver;drivers;nvidia;graphics;firmware;bios;device manager;hardware;update;
+StartupNotify=true

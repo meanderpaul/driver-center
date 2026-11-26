@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.meanderpaul.DriverCenter</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>Driver Center</name>
+  <summary>See your hardware, install drivers and update firmware</summary>
+  <developer id="io.github.meanderpaul">
+    <name>Meanderpaul</name>
+  </developer>
+  <description>
+    <p>
+      Driver Center is a friendly place to manage the hardware in your computer,
+      designed to feel familiar if you are coming from Windows.
+    </p>
+    <ul>
+      <li>Devices: every component in your PC and the driver it is using</li>
+      <li>Drivers: the drivers your computer is using, grouped by type (graphics, network, sound and more)</li>
+      <li>Find Other Drivers: when something isn't working, install recommended graphics, Wi-Fi and other drivers in one click</li>
+      <li>Firmware: update your BIOS, SSD and dock firmware</li>
+      <li>History: see past changes and undo a driver change</li>
+      <li>Step-by-step help with Secure Boot key setup</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">io.github.meanderpaul.DriverCenter.desktop</launchable>
+  <url type="homepage">https://github.com/meanderpaul/driver-center</url>
+  <url type="bugtracker">https://github.com/meanderpaul/driver-center/issues</url>
+  <categories>
+    <category>System</category>
+    <category>Settings</category>
+  </categories>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="1.1.0" date="2026-11-26">
+      <description>
+        <p>The Drivers tab now shows the drivers you are actually using, grouped by type, with a clear warning when a device has no driver.</p>
+        <p>Other drivers, such as NVIDIA or Broadcom Wi-Fi, are now under "Find Other Drivers", so you only see them when you need them.</p>
+      </description>
+    </release>
+    <release version="1.0.0" date="2026-11-26">
+      <description><p>First release.</p></description>
+    </release>
+  </releases>
+</component>

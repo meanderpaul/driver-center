@@ -1,0 +1,14 @@
+#!/bin/sh
+# Snap launcher. Driver Center is a classic snap that runs with the
+# computer's own Python and GTK, so the system driver tools work normally.
+export PYTHONPATH="$SNAP/usr/lib/driver-center"
+export DRIVER_CENTER_HELPER="$SNAP/usr/libexec/driver-center/driver-center-helper"
+
+if ! /usr/bin/python3 -c 'import gi; gi.require_version("Gtk", "4.0"); gi.require_version("Adw", "1")' 2>/dev/null; then
+    msg="Driver Center needs GTK 4 and libadwaita for Python. Install them with:
+sudo apt install python3-gi gir1.2-gtk-4.0 gir1.2-adw-1"
+    echo "$msg" >&2
+    command -v zenity >/dev/null 2>&1 && zenity --error --title="Driver Center" --text="$msg"
+    exit 1
+fi
+exec /usr/bin/python3 -m driver_center "$@"

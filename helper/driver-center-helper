@@ -1,0 +1,282 @@
+#!/usr/bin/python3 -I
+"""Driver Center privileged helper.
+
+Runs as root through pkexec. It only ever installs or removes driver packages
+that `ubuntu-drivers devices` offers for this machine, so the polkit prompt
+cannot be used to install arbitrary software.
+
+Output protocol (one per line):
+  PROGRESS<TAB>percent<TAB>message
+  INFO<TAB>key<TAB>value
+  ERROR<TAB>message
+  anything else = log text
+"""
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import threading
+import time
+
+sys.dont_write_bytecode = True  # keep /usr/lib clean when run as root
+
+# Dry run: print what would change, change nothing. pkexec clears the
+# environment, so this can never be switched on through the polkit prompt.
+DRY_RUN = os.environ.get("DRIVER_CENTER_DRY_RUN") == "1"
+if DRY_RUN and os.environ.get("DRIVER_CENTER_LIB"):
+    sys.path.insert(0, os.environ["DRIVER_CENTER_LIB"])
+# The library sits next to the helper: <prefix>/libexec/driver-center/helper ->
+# <prefix>/lib/driver-center. That is /usr in the .deb and $SNAP/usr in the snap.
+LIB_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(
+    os.path.realpath(__file__)))), "lib", "driver-center")
+sys.path.insert(len(sys.path) if DRY_RUN else 0, LIB_DIR)
+
+from driver_center import HISTORY_FILE, aptplan, drivers, system  # noqa: E402
+
+PKG_RE = re.compile(r"^[a-z0-9][a-z0-9.+-]{1,100}$")
+MOK_KEYS = ["/var/lib/shim-signed/mok/MOK.der", "/var/lib/dkms/mok.pub"]
+_lock = threading.Lock()
+
+
+def out(*parts):
+    with _lock:
+        sys.stdout.write("\t".join(str(p).replace("\n", " ") for p in parts)
+                         + "\n")
+        sys.stdout.flush()
+
+
+def progress(pct, msg):
+    out("PROGRESS", f"{max(0.0, min(100.0, pct)):.1f}", msg)
+
+
+def log(text):
+    with _lock:
+        sys.stdout.write(text.rstrip("\n") + "\n")
+        sys.stdout.flush()
+
+
+def fail(msg, code=1):
+    out("ERROR", msg)
+    sys.exit(code)
+
+
+def apt_env():
+    env = dict(os.environ)
+    env.update(DEBIAN_FRONTEND="noninteractive", LC_ALL="C.UTF-8",
+               PATH="/usr/sbin:/usr/bin:/sbin:/bin")
+    return env
+
+
+def run_apt(args, lo, hi):
+    """Run apt-get with machine-readable progress mapped onto lo..hi percent."""
+    cmd_tail = ["-o", "DPkg::Lock::Timeout=300",
+                "-o", "Dpkg::Options::=--force-confdef",
+                "-o", "Dpkg::Options::=--force-confold", *args]
+    if DRY_RUN:
+        log("$ " + system.shell_join(["apt-get", *cmd_tail]))
+        progress(hi, "Done (dry run)")
+        return 0
+    read_fd, write_fd = os.pipe()
+    cmd = ["apt-get", "-o", f"APT::Status-Fd={write_fd}", *cmd_tail]
+    log("$ " + system.shell_join(["apt-get", *cmd_tail]))
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, pass_fds=(write_fd,),
+                            env=apt_env(), text=True, errors="replace")
+    os.close(write_fd)
+    mid = lo + (hi - lo) * 0.4
+
+    def read_status():
+        with os.fdopen(read_fd, encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                parts = line.rstrip("\n").split(":", 3)
+                if len(parts) < 4:
+                    continue
+                kind, _pkg, pct, msg = parts
+                try:
+                    pct = float(pct)
+                except ValueError:
+                    continue
+                if kind == "dlstatus":
+                    progress(lo + (mid - lo) * pct / 100, msg)
+                elif kind == "pmstatus":
+                    progress(mid + (hi - mid) * pct / 100, msg)
+                elif kind == "pmerror":
+                    out("ERROR", msg)
+
+    reader = threading.Thread(target=read_status, daemon=True)
+    reader.start()
+    for line in proc.stdout:
+        log(line)
+    rc = proc.wait()
+    reader.join(timeout=5)
+    return rc
+
+
+def run_logged(cmd, stdin_text=None):
+    log("$ " + system.shell_join(cmd))
+    if DRY_RUN:
+        return 0, ""
+    proc = subprocess.run(cmd, input=stdin_text, capture_output=True,
+                          text=True, env=apt_env(), errors="replace")
+    text = (proc.stdout + proc.stderr).strip()
+    if text:
+        log(text)
+    return proc.returncode, text
+
+
+def offered_packages():
+    _rc, text, _err = system.run(["ubuntu-drivers", "devices"], timeout=180)
+    return {o.package for d in drivers.parse_ubuntu_drivers(text)
+            for o in d.options}
+
+
+def validate(pkg):
+    if not PKG_RE.match(pkg):
+        fail(f"Invalid package name: {pkg!r}", 2)
+    progress(1, "Checking your hardware")
+    if pkg not in offered_packages():
+        fail(f"{pkg} is not a driver offered for this computer", 2)
+
+
+def record(action, pkg, previous, ok):
+    entry = {"time": time.time(), "action": action, "package": pkg,
+             "previous": previous, "result": "ok" if ok else "failed"}
+    if DRY_RUN:
+        log("history: " + json.dumps(entry))
+        return
+    try:
+        os.makedirs(os.path.dirname(HISTORY_FILE), exist_ok=True)
+        with open(HISTORY_FILE, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(entry) + "\n")
+        os.chmod(HISTORY_FILE, 0o644)
+    except OSError as exc:
+        log(f"Could not write history: {exc}")
+
+
+def mark_reboot_required():
+    if DRY_RUN:
+        log("would create /run/reboot-required")
+        return
+    try:
+        with open("/run/reboot-required", "w", encoding="utf-8") as fh:
+            fh.write("*** System restart required ***\n")
+    except OSError:
+        pass
+
+
+def enroll_mok(password):
+    key = next((k for k in MOK_KEYS if os.path.exists(k)), None)
+    if DRY_RUN and key is None:
+        key = MOK_KEYS[0]
+    if not key:
+        out("INFO", "mok", "key-missing")
+        return
+    _rc, text = run_logged(["mokutil", "--test-key", key])
+    if "already enrolled" in text.lower():
+        out("INFO", "mok", "already-enrolled")
+        return
+    if not password:
+        out("INFO", "mok", "needs-password")
+        out("INFO", "mok-key", key)
+        return
+    log("$ mokutil --import " + key + "   (password hidden)")
+    if DRY_RUN:
+        out("INFO", "mok", "enrolled")
+        return
+    proc = subprocess.run(["mokutil", "--import", key],
+                          input=f"{password}\n{password}\n",
+                          capture_output=True, text=True)
+    if proc.returncode == 0:
+        out("INFO", "mok", "enrolled")
+    else:
+        log((proc.stdout + proc.stderr).strip())
+        out("INFO", "mok", "failed")
+        out("INFO", "mok-key", key)
+
+
+def read_password():
+    line = sys.stdin.readline().rstrip("\n")
+    if not (8 <= len(line) <= 64) or not all(32 < ord(c) < 127 for c in line):
+        fail("The Secure Boot password must be 8-64 letters, numbers or "
+             "symbols, without spaces", 2)
+    return line
+
+
+def cmd_install(args):
+    password = read_password() if args.mok_password_stdin else None
+    validate(args.package)
+    progress(3, "Refreshing software sources")
+    if run_apt(["update"], 3, 15) != 0:
+        log("Warning: could not refresh all software sources; continuing.")
+    packages = [args.package]
+    is_nvidia = aptplan.nvidia_suffix(args.package) is not None
+    if is_nvidia:
+        signed = aptplan.signed_modules_package(args.package)
+        if signed:
+            packages.append(signed)
+            out("INFO", "modules", "signed")
+        else:
+            out("INFO", "modules", "dkms")
+    progress(15, "Installing " + drivers.friendly_name(args.package))
+    rc = run_apt(["install", "-y", *packages], 15, 95)
+    ok = rc == 0
+    if ok and is_nvidia and len(packages) == 1:  # built by DKMS
+        if system.secure_boot_state():
+            progress(96, "Setting up Secure Boot key")
+            enroll_mok(password)
+    record("install", args.package, args.previous, ok)
+    if ok:
+        mark_reboot_required()
+        progress(100, "Finished")
+    else:
+        fail(f"apt-get exited with code {rc}", rc or 1)
+
+
+def cmd_remove(args):
+    if not PKG_RE.match(args.package):
+        fail(f"Invalid package name: {args.package!r}", 2)
+    progress(1, "Checking your hardware")
+    if args.package not in offered_packages():
+        fail(f"{args.package} is not a driver offered for this computer", 2)
+    if aptplan.nvidia_suffix(args.package):
+        packages = aptplan.nvidia_installed_packages() or [args.package]
+        action = "purge"
+    else:
+        packages = [args.package]
+        action = "remove"
+    progress(5, "Removing " + drivers.friendly_name(args.package))
+    rc = run_apt([action, "-y", *packages], 5, 95)
+    ok = rc == 0
+    record("remove", args.package, args.previous, ok)
+    if ok:
+        mark_reboot_required()
+        progress(100, "Finished")
+    else:
+        fail(f"apt-get exited with code {rc}", rc or 1)
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="driver-center-helper")
+    sub = parser.add_subparsers(dest="command", required=True)
+    for name in ("install-driver", "remove-driver"):
+        p = sub.add_parser(name)
+        p.add_argument("package")
+        p.add_argument("--previous", default="")
+        if name == "install-driver":
+            p.add_argument("--mok-password-stdin", action="store_true")
+    args = parser.parse_args()
+    if args.previous and args.previous != "builtin" and not PKG_RE.match(
+            args.previous):
+        args.previous = ""
+    if os.geteuid() != 0 and not DRY_RUN:
+        fail("This helper must be run through pkexec", 1)
+    if args.command == "install-driver":
+        cmd_install(args)
+    else:
+        cmd_remove(args)
+
+
+if __name__ == "__main__":
+    main()
